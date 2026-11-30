@@ -1,93 +1,153 @@
-cmake_minimum_required(VERSION 3.22)
 
+cmake_minimum_required(VERSION 3.10)
+
+set(CSWEB_SUPPORTED TRUE)
+set(CSWEB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 if(ANDROID)
-    if(NOT ANDROID_ABI MATCHES "^(arm64-v8a|armeabi-v7a)$")
-        message(WARNING "CSWeb is not supported on this arch, skipping")
-        return()
+    set(CSWEB_OUTPUT_DIR
+        "${CMAKE_SOURCE_DIR}/android/app/src/main/jniLibs/${ANDROID_ABI}"
+    )
+else()
+    set(CSWEB_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
+if(ANDROID)
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+        set(CSWEB_BINARY "libcsweb_android_arm64.so")
+        set(CSWEB_ANDROID_TRIPLE "aarch64-linux-android")
+    elseif(ANDROID_ABI STREQUAL "armeabi-v7a")
+        set(CSWEB_BINARY "libcsweb_android_armv7.so")
+        set(CSWEB_ANDROID_TRIPLE "arm-linux-androideabi")
+    # elseif(ANDROID_ABI STREQUAL "x86_64")
+    #   set(CSWEB_BINARY "libcsweb_android_amd64.so")
+    #   set(CSWEB_ANDROID_TRIPLE "x86_64-linux-android")
+    # elseif(ANDROID_ABI STREQUAL "x86")
+    #   set(CSWEB_BINARY "libcsweb_android_i686.so")
+    #   set(CSWEB_ANDROID_TRIPLE "i686-linux-android")
+    else()
+        set(CSWEB_SUPPORTED FALSE)
+        message(WARNING "Unsupported Android ABI: ${ANDROID_ABI}")
     endif()
-elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(WARNING "CSWeb is not supported on this arch, skipping")
+
+elseif(WIN32)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(CSWEB_BINARY "csweb_amd64.dll")
+    else()
+        set(CSWEB_BINARY "csweb.dll")
+    endif()
+
+
+elseif(APPLE)
+    if(CMAKE_OSX_ARCHITECTURES)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES CSWEB_ARCH_COUNT)
+
+        if(CSWEB_ARCH_COUNT GREATER 1)
+            set(CSWEB_SUPPORTED FALSE)
+            message(WARNING
+                "CSWeb does not support universal binaries"
+            )
+        endif()
+
+        list(GET CMAKE_OSX_ARCHITECTURES 0 CSWEB_ARCH)
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(CSWEB_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+
+    if(CSWEB_ARCH MATCHES "^(arm64|aarch64)$")
+        set(CSWEB_BINARY "csweb_arm64.dylib")
+    elseif(CSWEB_ARCH MATCHES "^(x86_64|amd64)$")
+        set(CSWEB_BINARY "csweb_amd64.dylib")
+    else()
+        set(CSWEB_SUPPORTED FALSE)
+        message(WARNING
+            "Unsupported CSWeb macOS architecture: ${CSWEB_ARCH}"
+        )
+    endif()
+
+elseif(UNIX)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set(CSWEB_BINARY "csweb_amd64.so")
+    else()
+        set(CSWEB_BINARY "csweb.so")
+    endif()
+
+else()
+    set(CSWEB_SUPPORTED FALSE)
+    message(WARNING "Unsupported CSWeb platform: ${CMAKE_SYSTEM_NAME}")
+endif()
+
+# copy libc++_shared.so from ndk
+if(ANDROID)
+    if(CSWEB_ANDROID_TRIPLE)
+        file(GLOB CSWEB_NDK_HOST_DIRS
+            "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*"
+        )
+
+        set(CSWEB_LIBCXX_SOURCE "")
+
+        foreach(CSWEB_NDK_HOST_DIR ${CSWEB_NDK_HOST_DIRS})
+            set(CSWEB_LIBCXX_CANDIDATE
+                "${CSWEB_NDK_HOST_DIR}/sysroot/usr/lib/${CSWEB_ANDROID_TRIPLE}/libc++_shared.so"
+            )
+
+            if(EXISTS "${CSWEB_LIBCXX_CANDIDATE}")
+                set(CSWEB_LIBCXX_SOURCE "${CSWEB_LIBCXX_CANDIDATE}")
+                break()
+            endif()
+        endforeach()
+
+        if(NOT CSWEB_LIBCXX_SOURCE)
+            message(FATAL_ERROR
+                "libc++_shared.so not found in Android NDK for ${ANDROID_ABI}"
+            )
+        endif()
+
+        file(MAKE_DIRECTORY "${CSWEB_OUTPUT_DIR}")
+
+        configure_file(
+            "${CSWEB_LIBCXX_SOURCE}"
+            "${CSWEB_OUTPUT_DIR}/libc++_shared.so"
+            COPYONLY
+        )
+
+        message(STATUS
+            "Copied libc++_shared.so for ${ANDROID_ABI}"
+        )
+    endif()
+endif()
+
+if(NOT CSWEB_SUPPORTED)
+    set(BUILD_CSWEB OFF CACHE BOOL "Build CSWeb library" FORCE)
     return()
 endif()
 
-include(FetchContent)
-FetchContent_Declare(Corrosion
-    GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
-    GIT_TAG        v0.6.1)
-# toolchain version from rust-toolchain.toml
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/rust/rust-toolchain.toml" _rust_channel_line
-     REGEX "^channel[ \t]*=")
-string(REGEX REPLACE "^channel[ \t]*=[ \t]*\"([^\"]+)\".*" "\\1" _rust_channel "${_rust_channel_line}")
-set(Rust_TOOLCHAIN "${_rust_channel}" CACHE STRING "Rust toolchain for CSWeb" FORCE)
-set(Rust_RUSTUP_INSTALL_MISSING_TARGET ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(Corrosion)
+set(CSWEB_LIBRARY "${CSWEB_OUTPUT_DIR}/${CSWEB_BINARY}")
 
-if(ANDROID)
-    set(_saved_lib_out "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
-    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rust-out")
+file(MAKE_DIRECTORY "${CSWEB_OUTPUT_DIR}")
+execute_process(
+    COMMAND
+        "${Python_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/csweb_libs_download.py"
+        --file "${CSWEB_BINARY}"
+        --output "${CSWEB_LIBRARY}"
+
+    RESULT_VARIABLE CSWEB_DOWNLOAD_RESULT
+)
+
+if(NOT CSWEB_DOWNLOAD_RESULT EQUAL 0)
+    message(FATAL_ERROR "Failed to download: ${CSWEB_BINARY}")
 endif()
 
-corrosion_import_crate(
-    MANIFEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml"
-    CRATES cswebservo
-    PROFILE release)
+add_library(csweb INTERFACE)
 
-if(ANDROID)
-    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${_saved_lib_out}")
+target_include_directories(csweb INTERFACE
+    "${CSWEB_INCLUDE_DIR}"
+)
+
+if(NOT ANDROID)
+    install(
+        FILES "${CSWEB_LIBRARY}"
+        DESTINATION "cstrike/cl_dlls"
+    )
 endif()
-
-set(_prefix "")
-if(ANDROID)
-    set(_prefix "lib")
-endif()
-set(_file "${_prefix}csweb${POSTFIX}${CMAKE_SHARED_LIBRARY_SUFFIX}")
-
-if(ANDROID AND CMAKE_LIBRARY_OUTPUT_DIRECTORY)
-    set(_out "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
-else()
-    set(_out "${CMAKE_BINARY_DIR}/cl_dll")
-endif()
-
-add_custom_target(csweb ALL
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${_out}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:cswebservo-shared>" "${_out}/${_file}"
-    VERBATIM)
-add_dependencies(csweb cswebservo-shared)
-
-# libcsweb_android.so needed libc++_shared.so in runtime
-# so copy it from NDK
-if(ANDROID AND NOT ANDROID_STL STREQUAL "c++_shared")
-    if(ANDROID_ABI STREQUAL "arm64-v8a")
-        set(_ndk_triple "aarch64-linux-android")
-    elseif(ANDROID_ABI STREQUAL "armeabi-v7a")
-        set(_ndk_triple "arm-linux-androideabi")
-    endif()
-
-    file(GLOB _libcxx
-        "${CMAKE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/sysroot/usr/lib/${_ndk_triple}/libc++_shared.so")
-    if(NOT _libcxx)
-        message(FATAL_ERROR "libc++_shared.so not found: NDK=${CMAKE_ANDROID_NDK} triple=${_ndk_triple}")
-    endif()
-    list(GET _libcxx 0 _libcxx)
-
-    add_custom_target(csweb_libcxx ALL
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${_out}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_libcxx}" "${_out}/libc++_shared.so"
-        VERBATIM)
-    add_dependencies(csweb csweb_libcxx)
-endif()
-
-install(FILES "$<TARGET_FILE:cswebservo-shared>"
-        RENAME      "${_file}"
-        DESTINATION "${GAME_DIR}/${CLIENT_INSTALL_DIR}"
-        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
-                    GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-
-add_library(csweb_client INTERFACE)
-add_library(csweb::client ALIAS csweb_client)
-target_include_directories(csweb_client INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_compile_definitions(csweb_client INTERFACE
-    _CSWEB_ENABLE=1
-    CSWEB_LIB_FILE="${_file}")
