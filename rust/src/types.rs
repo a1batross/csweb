@@ -61,6 +61,10 @@ pub(crate) enum Cmd {
     Destroy {
         id: u64,
     },
+    SetVisible {
+        id: u64,
+        visible: bool,
+    },
     Reload {
         id: u64,
     },

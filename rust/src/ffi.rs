@@ -151,6 +151,21 @@ pub extern "C" fn cs_web_destroy(view: *mut ServoView) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn cs_web_set_visible(
+    view: *mut ServoView,
+    visible: bool,
+) {
+    if view.is_null() || SHUTTING_DOWN.load(Ordering::Acquire) {
+        return;
+    }
+    let view = unsafe { &*view };
+    let _ = view.tx.send(Cmd::SetVisible {
+        id: view.id,
+        visible,
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn cs_web_resize(view: *mut ServoView, width: u32, height: u32) {
     if width == 0 || height == 0 {
         return;

@@ -23,6 +23,7 @@ use crate::types::{Cmd, Shared, lock};
 use crate::console::{self, LogLevel};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(4);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 struct Delegate {
@@ -45,6 +46,7 @@ struct WorkerView {
     shared: Arc<Mutex<Shared>>,
     last_paint: Instant,
     context: Rc<SoftwareRenderingContext>,
+    visible: bool,
 }
 
 #[derive(Default)]
@@ -97,6 +99,7 @@ impl Worker {
                 shared,
                 last_paint: Instant::now() - MIN_FRAME_INTERVAL,
                 context,
+                visible: true,
             },
         );
         Ok(())
@@ -124,6 +127,25 @@ impl Worker {
             }
             Cmd::Destroy { id } => {
                 self.views.remove(&id); // drops webview first, context last
+            }
+            Cmd::SetVisible { id, visible } => {
+                if let Some(v) = self.views.get_mut(&id) {
+                    if v.visible != visible {
+                        v.visible = visible;
+
+                        if visible {
+                            v.webview.show();
+                            v.webview.set_focused(true);
+                            v.last_paint = Instant::now() - MIN_FRAME_INTERVAL;
+                            v.delegate.frame_ready.set(true);
+                            log::info!("view {id} is now visible");
+                        } else {
+                            v.webview.set_focused(false);
+                            v.webview.hide();
+                            log::info!("view {id} is now unvisible");
+                        }
+                    }
+                }
             }
             Cmd::Reload { id } => {
                 if let Some(v) = self.views.get(&id) {
@@ -212,7 +234,9 @@ impl Worker {
 
     fn input(&self, id: u64, event: InputEvent) {
         if let Some(v) = self.views.get(&id) {
-            v.webview.notify_input_event(event);
+            if v.visible {
+                v.webview.notify_input_event(event);
+            }
         }
     }
 
@@ -230,6 +254,9 @@ impl Worker {
 
         let now = Instant::now();
         for v in self.views.values_mut() {
+            if !v.visible {
+                continue;
+            }
             if !v.delegate.frame_ready.get() {
                 continue;
             }
@@ -270,9 +297,14 @@ fn paint_view(v: &mut WorkerView) {
 fn worker_main(rx: Receiver<Cmd>) {
     let mut worker = Worker::default();
     let mut running = true;
+    let poll_interval = if worker.views.values().any(|v| !v.visible) {
+        POLL_INTERVAL
+    } else {
+        IDLE_POLL_INTERVAL
+    };
 
     while running {
-        let first = match rx.recv_timeout(POLL_INTERVAL) {
+        let first = match rx.recv_timeout(poll_interval) {
             Ok(cmd) => Some(cmd),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
