@@ -1,45 +1,33 @@
 //! console.rs: logging of the library through the engine console.
 //!
-//! The engine console (Con_Printf) is not thread safe, and Servo logs from many
-//! threads. So nothing here calls the engine directly: records (from the `log`
-//! crate, from our own code and from the panic hook) go into a queue, and the
-//! engine thread delivers them to the callback passed in `ServoViewConfig::log`
-//! from inside `cs_web_*` calls (`drain`).
+//! The engine console is not thread safe and Servo logs from many threads, so
+//! records (from `log`, our own code and the panic hook) go into a queue. The
+//! engine thread delivers them to `ServoViewConfig::log` from `cs_web_*` calls.
 //!
-//! Filtering by level is done by the client (see csw_log.h): only Info is always
-//! printed, the rest needs csweb_debug 1. `set_debug_level` only decides whether
-//! the `log` crate records anything at all, so nothing is queued needlessly.
+//! The client filters by level (see csw::Log). `set_debug_level` only decides
+//! whether the `log` crate records anything at all.
 
 use std::collections::VecDeque;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
 use crate::types::{LogCallback, lock};
 
-/// Keep in sync with `csw::LogLevel` in cl_dll/cs_web/csw_log.h.
+/// Same numbers as in cl_dll/cs_web/csw_internal.h (Info = 0 is printed by the client).
 #[repr(i32)]
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
 pub(crate) enum LogLevel {
-    Info = 0, // printed by the client itself, never sent from here
     Debug = 1,
     Warn = 2,
     Error = 3,
     Panic = 4,
 }
 
-struct Entry {
-    level: LogLevel,
-    text: String,
-}
-
-/// Oldest messages are dropped when the engine does not drain for a long time.
+/// The oldest messages are dropped if the engine does not drain for a long time.
 const QUEUE_CAP: usize = 1024;
 
-static QUEUE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
+static QUEUE: Mutex<VecDeque<(LogLevel, String)>> = Mutex::new(VecDeque::new());
 static CALLBACK: Mutex<LogCallback> = Mutex::new(None);
-static PENDING: AtomicBool = AtomicBool::new(false);
 static INSTALL: Once = Once::new();
 static LOGGER: Logger = Logger;
 
@@ -79,7 +67,7 @@ pub(crate) fn install(callback: LogCallback) {
     });
 }
 
-/// csweb_debug: 0 = record nothing from `log`, 1 = record everything up to info level.
+/// csweb_debug: 0 = record nothing from `log`, otherwise everything up to info.
 pub(crate) fn set_debug_level(level: i32) {
     log::set_max_level(if level <= 0 {
         log::LevelFilter::Off
@@ -90,31 +78,24 @@ pub(crate) fn set_debug_level(level: i32) {
 
 pub(crate) fn push(level: LogLevel, text: String) {
     let mut queue = lock(&QUEUE);
+
     if queue.len() >= QUEUE_CAP {
         queue.pop_front();
     }
-    queue.push_back(Entry { level, text });
-    PENDING.store(true, Ordering::Release);
+    queue.push_back((level, text));
 }
 
-/// Deliver queued messages to the engine. Must only be called from `cs_web_*`
-/// entry points, i.e. on the engine thread.
+/// Delivers the queue to the engine. Only from `cs_web_*` entry points (engine thread).
 pub(crate) fn drain() {
-    if !PENDING.swap(false, Ordering::AcqRel) {
-        return;
-    }
-
     let Some(callback) = *lock(&CALLBACK) else {
-        PENDING.store(true, Ordering::Release); // nobody to deliver to yet
-        return;
+        return; // nobody to deliver to yet, the messages stay queued
     };
+    let entries: Vec<_> = lock(&QUEUE).drain(..).collect();
 
-    let entries: Vec<Entry> = lock(&QUEUE).drain(..).collect();
-
-    for entry in entries {
-        if let Ok(text) = CString::new(entry.text.replace('\0', " ")) {
-            // The callback is printf-like; "%s" keeps '%' in messages harmless.
-            unsafe { callback(entry.level as i32, c"%s".as_ptr(), text.as_ptr()) };
+    for (level, text) in entries {
+        if let Ok(text) = CString::new(text.replace('\0', " ")) {
+            // the callback is printf-like, "%s" keeps '%' in messages harmless
+            unsafe { callback(level as i32, c"%s".as_ptr(), text.as_ptr()) };
         }
     }
 }

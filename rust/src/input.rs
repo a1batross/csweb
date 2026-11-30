@@ -1,9 +1,6 @@
 // input.rs
 
-use libservo::{
-    Code, DevicePoint, InputEvent, Key, KeyState, KeyboardEvent, Location, Modifiers,
-    MouseButton, NamedKey, WebViewPoint,
-};
+use libservo::{DevicePoint, Key, Modifiers, MouseButton, NamedKey, WebViewPoint};
 
 pub(crate) fn point(x: f32, y: f32) -> WebViewPoint {
     WebViewPoint::Device(DevicePoint::new(x, y))
@@ -18,8 +15,13 @@ pub(crate) fn mouse_button(button: i32) -> MouseButton {
     }
 }
 
-// Numbering is shared with SpecialKey() in cl_dll/cs_web/csw_input.cpp.
-fn special_key(special: i32) -> Option<Key> {
+/// A character (`codepoint` wins) or a special key; None if neither is valid.
+/// The numbering of `special` is shared with SpecialKey() in cl_dll/cs_web/csw_input.cpp.
+pub(crate) fn resolve_key(codepoint: u32, special: i32) -> Option<Key> {
+    if codepoint != 0 {
+        return char::from_u32(codepoint).map(|c| Key::Character(c.to_string()));
+    }
+
     Some(Key::Named(match special {
         1 => NamedKey::Enter,
         2 => NamedKey::Backspace,
@@ -39,41 +41,20 @@ fn special_key(special: i32) -> Option<Key> {
     }))
 }
 
-/// `codepoint` wins over `special`; None if neither is valid.
-pub(crate) fn resolve_key(codepoint: u32, special: i32) -> Option<Key> {
-    if codepoint != 0 {
-        char::from_u32(codepoint).map(|c| Key::Character(c.to_string()))
-    } else {
-        special_key(special)
-    }
-}
-
+/// bit 0 Shift, bit 1 Ctrl, bit 2 Alt, bit 3 Meta
 pub(crate) fn modifiers_from_bits(bits: u32) -> Modifiers {
     let mut modifiers = Modifiers::empty();
-    if bits & 1 != 0 {
-        modifiers |= Modifiers::SHIFT;
-    }
-    if bits & 2 != 0 {
-        modifiers |= Modifiers::CONTROL;
-    }
-    if bits & 4 != 0 {
-        modifiers |= Modifiers::ALT;
-    }
-    if bits & 8 != 0 {
-        modifiers |= Modifiers::META;
-    }
-    modifiers
-}
 
-pub(crate) fn key_event(state: KeyState, key: Key, modifiers: Modifiers) -> InputEvent {
-    // The physical `code` is not known from the engine's key numbers, so it is left unidentified.
-    InputEvent::Keyboard(KeyboardEvent::new_without_event(
-        state,
-        key,
-        Code::Unidentified,
-        Location::Standard,
-        modifiers,
-        false,
-        false,
-    ))
+    for (bit, flag) in [
+        (1, Modifiers::SHIFT),
+        (2, Modifiers::CONTROL),
+        (4, Modifiers::ALT),
+        (8, Modifiers::META),
+    ] {
+        if bits & bit != 0 {
+            modifiers |= flag;
+        }
+    }
+
+    modifiers
 }

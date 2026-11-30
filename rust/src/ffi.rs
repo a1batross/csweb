@@ -3,9 +3,8 @@
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use url::Url;
 
@@ -55,21 +54,15 @@ fn create_view(cfg: &ServoViewConfig) -> Result<Box<ServoView>, String> {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
 
-    let (reply_tx, reply_rx) = mpsc::channel();
+    // Servo starts on the worker thread; a failure is reported by cs_web_acquire (-1).
     tx.send(Cmd::Create {
         id,
         width: cfg.width,
         height: cfg.height,
         url,
         shared: shared.clone(),
-        reply: reply_tx,
     })
     .map_err(|_| "The Servo thread is not running".to_owned())?;
-
-    // Blocks until Servo and the rendering context are up (first call is slow).
-    reply_rx
-        .recv()
-        .map_err(|_| "The Servo thread died while creating the view".to_owned())??;
 
     Ok(Box::new(ServoView {
         id,
@@ -119,17 +112,9 @@ pub extern "C" fn cs_web_destroy(view: *mut ServoView) {
     if view.is_null() {
         return;
     }
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        let view = unsafe { Box::from_raw(view) };
-        let (done_tx, done_rx) = mpsc::channel();
-        if view
-            .tx
-            .send(Cmd::Destroy { id: view.id, done: done_tx })
-            .is_ok()
-        {
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
-        }
-    }));
+    // the worker drops the view later, the commands are processed in order
+    let view = unsafe { Box::from_raw(view) };
+    let _ = view.tx.send(Cmd::Destroy { id: view.id });
     console::drain();
 }
 
@@ -163,6 +148,9 @@ pub extern "C" fn cs_web_acquire(view: *mut ServoView, out: *mut ServoViewFrame)
         let view = unsafe { &mut *view };
 
         let mut shared = lock(&view.shared);
+        if shared.failed {
+            return -1;
+        }
         if shared.frame_id == view.last_frame_id || shared.pixels.is_empty() {
             return 0;
         }

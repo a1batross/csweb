@@ -11,15 +11,16 @@ use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use libservo::{
-    DeviceIntPoint, DeviceIntRect, InputEvent, KeyState, Modifiers, MouseButtonAction,
-    MouseButtonEvent, MouseMoveEvent, RenderingContext, Servo, ServoBuilder,
+    Code, DeviceIntPoint, DeviceIntRect, InputEvent, KeyState, KeyboardEvent, Location, Modifiers,
+    MouseButtonAction, MouseButtonEvent, MouseMoveEvent, RenderingContext, Servo, ServoBuilder,
     SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
     WheelMode,
 };
 use url::Url;
 
-use crate::input::{key_event, modifiers_from_bits, mouse_button, point, resolve_key};
+use crate::input::{modifiers_from_bits, mouse_button, point, resolve_key};
 use crate::types::{Cmd, Shared, lock};
+use crate::console::{self, LogLevel};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(4);
 const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -36,14 +37,6 @@ impl WebViewDelegate for Delegate {
     fn notify_load_status_changed(&self, _webview: WebView, status: libservo::LoadStatus) {
         log::info!("load status: {status:?}");
     }
-
-    fn notify_url_changed(&self, _webview: WebView, url: Url) {
-        log::info!("url: {url}");
-    }
-
-    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
-        log::info!("title: {title:?}");
-    }
 }
 
 struct WorkerView {
@@ -54,19 +47,13 @@ struct WorkerView {
     context: Rc<SoftwareRenderingContext>,
 }
 
+#[derive(Default)]
 struct Worker {
     servo: Option<&'static Servo>,
     views: HashMap<u64, WorkerView>,
 }
 
 impl Worker {
-    fn new() -> Self {
-        Self {
-            servo: None,
-            views: HashMap::new(),
-        }
-    }
-
     fn servo(&mut self) -> &'static Servo {
         *self
             .servo
@@ -95,7 +82,7 @@ impl Worker {
         });
         let rendering_context: Rc<dyn RenderingContext> = context.clone();
 
-        log::info!("create view {id}: {width}x{height} {url}");
+        log::info!("create view {id}: {width}x{height}");
         let webview = WebViewBuilder::new(servo, rendering_context)
             .url(url)
             .delegate(delegate.clone())
@@ -103,7 +90,6 @@ impl Worker {
         webview.show();
         webview.set_focused(true);
         servo.spin_event_loop();
-        log::info!("view {id} built, first spin done");
 
         self.views.insert(
             id,
@@ -122,10 +108,14 @@ impl Worker {
         match cmd {
             Cmd::Create { id, width, height, url, shared } => {
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    self.create(id, width, height, url, shared)
+                    self.create(id, width, height, url, shared.clone())
                 }))
                 .unwrap_or_else(|_| Err("Panic while creating view".to_owned()));
-                let _ = reply.send(result);
+
+                if let Err(error) = result {
+                    console::push(LogLevel::Error, error);
+                    lock(&shared).failed = true;
+                }
             }
             Cmd::Destroy { id } => {
                 self.views.remove(&id); // drops webview first, context last
@@ -198,12 +188,23 @@ impl Worker {
                     return;
                 };
                 let state = if down { KeyState::Down } else { KeyState::Up };
-                self.input(id, key_event(state, key, modifiers_from_bits(mods)));
+
+                // the physical `code` is not known from the engine's key numbers
+                let event = KeyboardEvent::new_without_event(
+                    state,
+                    key,
+                    Code::Unidentified,
+                    Location::Standard,
+                    modifiers_from_bits(mods),
+                    false,
+                    false,
+                );
+                self.input(id, InputEvent::Keyboard(event));
             }
         }
     }
 
-    fn input(&mut self, id: u64, event: InputEvent) {
+    fn input(&self, id: u64, event: InputEvent) {
         if let Some(v) = self.views.get(&id) {
             v.webview.notify_input_event(event);
         }
@@ -213,7 +214,7 @@ impl Worker {
     fn tick(&mut self) {
         let Some(servo) = self.servo else { return };
 
-        // With several views the "current" context is arbitrary; any of them will do for the spin.
+        // with several views the "current" context is arbitrary, any of them will do for the spin
         if let Some(v) = self.views.values().next() {
             let _ = v.context.make_current();
         }
@@ -259,7 +260,7 @@ fn paint_view(v: &mut WorkerView) {
 }
 
 fn worker_main(rx: Receiver<Cmd>) {
-    let mut worker = Worker::new();
+    let mut worker = Worker::default();
 
     loop {
         let first = match rx.recv_timeout(POLL_INTERVAL) {
