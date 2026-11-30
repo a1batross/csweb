@@ -2,6 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::SyncSender;
 
 use url::Url;
 
@@ -53,6 +54,9 @@ pub(crate) enum Cmd {
         height: u32,
         url: Url,
         shared: Arc<Mutex<Shared>>,
+    },
+    Shutdown {
+        done: SyncSender<()>,
     },
     Destroy {
         id: u64,

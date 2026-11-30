@@ -34,6 +34,7 @@ typedef struct ServoViewFrame {
    save and restore the engine's context around every call. */
 uint32_t   cs_web_abi_version(void);
 ServoView *cs_web_create(const ServoViewConfig *cfg);
+void       cs_web_shutdown();
 void       cs_web_destroy(ServoView *v);
 void       cs_web_resize(ServoView *v, uint32_t w, uint32_t h);
 void       cs_web_reload(ServoView *v);

@@ -49,15 +49,13 @@ struct WorkerView {
 
 #[derive(Default)]
 struct Worker {
-    servo: Option<&'static Servo>,
+    servo: Option<Servo>,
     views: HashMap<u64, WorkerView>,
 }
 
 impl Worker {
-    fn servo(&mut self) -> &'static Servo {
-        *self
-            .servo
-            .get_or_insert_with(|| Box::leak(Box::new(ServoBuilder::default().build())))
+    fn servo(&mut self) -> &Servo {
+        self.servo.get_or_insert_with(|| ServoBuilder::default().build())
     }
 
     fn create(
@@ -104,7 +102,7 @@ impl Worker {
         Ok(())
     }
 
-    fn handle(&mut self, cmd: Cmd) {
+    fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
             Cmd::Create { id, width, height, url, shared } => {
                 let result = catch_unwind(AssertUnwindSafe(|| {
@@ -116,6 +114,13 @@ impl Worker {
                     console::push(LogLevel::Error, error);
                     lock(&shared).failed = true;
                 }
+            }
+            Cmd::Shutdown { done } => {
+                self.views.clear();
+                drop(self.servo.take());
+                let _ = done.send(());
+                log::info!("Shutdown complete");
+                return false;
             }
             Cmd::Destroy { id } => {
                 self.views.remove(&id); // drops webview first, context last
@@ -185,7 +190,7 @@ impl Worker {
                 mods,
             } => {
                 let Some(key) = resolve_key(codepoint, special) else {
-                    return;
+                    return true;
                 };
                 let state = if down { KeyState::Down } else { KeyState::Up };
 
@@ -202,6 +207,7 @@ impl Worker {
                 self.input(id, InputEvent::Keyboard(event));
             }
         }
+        true
     }
 
     fn input(&self, id: u64, event: InputEvent) {
@@ -212,7 +218,9 @@ impl Worker {
 
     /// Pump Servo and publish new frames.
     fn tick(&mut self) {
-        let Some(servo) = self.servo else { return };
+        let Some(servo) = self.servo.as_ref() else {
+            return;
+        };
 
         // with several views the "current" context is arbitrary, any of them will do for the spin
         if let Some(v) = self.views.values().next() {
@@ -261,8 +269,9 @@ fn paint_view(v: &mut WorkerView) {
 
 fn worker_main(rx: Receiver<Cmd>) {
     let mut worker = Worker::default();
+    let mut running = true;
 
-    loop {
+    while running {
         let first = match rx.recv_timeout(POLL_INTERVAL) {
             Ok(cmd) => Some(cmd),
             Err(RecvTimeoutError::Timeout) => None,
@@ -271,17 +280,26 @@ fn worker_main(rx: Receiver<Cmd>) {
 
         let mut pending = first;
         while let Some(cmd) = pending.take().or_else(|| rx.try_recv().ok()) {
-            if catch_unwind(AssertUnwindSafe(|| worker.handle(cmd))).is_err() {
-                log::error!("panic while handling a command");
+            match catch_unwind(AssertUnwindSafe(|| worker.handle(cmd))) {
+                Ok(keep_running) => {
+                    if !keep_running {
+                        running = false;
+                        break;
+                    }
+                }
+                Err(_) => {
+                    log::error!("panic while handling a command");
+                }
             }
         }
 
-        if catch_unwind(AssertUnwindSafe(|| worker.tick())).is_err() {
-            log::error!("panic while pumping Servo");
+        if running {
+            if catch_unwind(AssertUnwindSafe(|| worker.tick())).is_err() {
+                log::error!("panic while pumping Servo");
+            }
         }
     }
 
-    // Servo must never be dropped (it cannot be created twice in one process).
     std::mem::forget(worker);
 }
 

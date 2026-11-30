@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicBool, Ordering};
 use std::sync::mpsc::{Sender};
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,7 @@ use crate::types::{ABI_VERSION, Cmd, ServoViewConfig, ServoViewFrame, Shared, lo
 use crate::worker::worker;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 pub struct ServoView {
     id: u64,
@@ -31,7 +32,7 @@ fn read_c_string(ptr: *const c_char) -> Option<String> {
 }
 
 fn send(view: *mut ServoView, make: impl FnOnce(u64) -> Cmd) {
-    if view.is_null() {
+    if view.is_null() || SHUTTING_DOWN.load(Ordering::Acquire) {
         return;
     }
     let view = unsafe { &*view };
@@ -44,6 +45,9 @@ fn create_view(cfg: &ServoViewConfig) -> Result<Box<ServoView>, String> {
     }
     if cfg.width == 0 || cfg.height == 0 {
         return Err("Invalid viewport size".to_owned());
+    }
+    if SHUTTING_DOWN.load(Ordering::Acquire) {
+        return Err("Servo is shutting down".to_owned());
     }
     let url_string = read_c_string(cfg.url).unwrap_or_else(|| "about:blank".to_owned());
     let url = Url::parse(&url_string).map_err(|e| format!("Invalid URL: {e}"))?;
@@ -108,13 +112,41 @@ pub extern "C" fn cs_web_create(cfg: *const ServoViewConfig) -> *mut ServoView {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn cs_web_shutdown() {
+    if SHUTTING_DOWN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Some(tx) = worker() else {
+        return;
+    };
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
+    if tx.send(Cmd::Shutdown { done: done_tx }).is_err() {
+        console::push(
+            LogLevel::Error,
+            "Failed to send Servo shutdown command".to_owned(),
+        );
+        return;
+    }
+
+    // wait while worker destroyed all webiview.s
+    if done_rx.recv().is_err() {
+        console::push(
+            LogLevel::Error,
+            "Servo shutdown acknowledgement failed".to_owned(),
+        );
+    }
+    console::drain();
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn cs_web_destroy(view: *mut ServoView) {
     if view.is_null() {
         return;
     }
-    // the worker drops the view later, the commands are processed in order
     let view = unsafe { Box::from_raw(view) };
-    let _ = view.tx.send(Cmd::Destroy { id: view.id });
+    if !SHUTTING_DOWN.load(Ordering::Acquire) {
+        let _ = view.tx.send(Cmd::Destroy { id: view.id });
+    }
     console::drain();
 }
 
