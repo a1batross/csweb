@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           test -d "$ANDROID_NDK_HOME"
-          test -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.ndk_triple }}/libc++_shared.so"
+          # test -f "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.ndk_triple }}/libc++_shared.so"
 
       # ---------- Build ----------
       - name: Build (Unix / Android)
@@ -230,10 +230,10 @@ jobs:
 
           cp "$LIB" "dist/${{ steps.name.outputs.artifact_name }}"
 
-          if [[ "${{ matrix.android }}" == "true" ]]; then
-            NDK_LIB_DIR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.ndk_triple }}"
-            cp "$NDK_LIB_DIR/libc++_shared.so" dist/
-          fi
+          # if [[ "${{ matrix.android }}" == "true" ]]; then
+          #   NDK_LIB_DIR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.ndk_triple }}"
+          #   cp "$NDK_LIB_DIR/libc++_shared.so" dist/
+          # fi
 
           ls -l dist
 
@@ -286,7 +286,9 @@ jobs:
           set -euo pipefail
 
           TAG_NAME="continuous"
+          TAG_TITLE="Multi-Arch Prebuilt Libraries"
           echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "TAG_TITLE=$TAG_TITLE" >> "$GITHUB_ENV"
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release delete "$TAG_NAME" --yes --cleanup-tag
@@ -302,7 +304,7 @@ jobs:
           ls -lah dist
 
           gh release create "$TAG_NAME" \
-            --title "$TAG_NAME"
+            --title "$TAG_TITLE"
 
           shopt -s nullglob
           files=(dist/*)
