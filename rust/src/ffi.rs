@@ -231,3 +231,16 @@ pub extern "C" fn cs_web_key(
         mods,
     });
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cs_web_reload(view: *mut ServoView) {
+    send(view, |id| Cmd::Reload { id });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cs_web_hidpi_scale(view: *mut ServoView, scale: f32) {
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    send(view, |id| Cmd::HiDPIScale { id, scale: scale.clamp(0.25, 8.0) });
+}

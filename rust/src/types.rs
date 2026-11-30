@@ -1,7 +1,6 @@
 // types.rs
 
 use std::ffi::{c_char, c_void};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use url::Url;
@@ -44,6 +43,7 @@ pub(crate) struct Shared {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) frame_id: u64,
+    pub(crate) failed: bool,
 }
 
 pub(crate) enum Cmd {
@@ -53,11 +53,12 @@ pub(crate) enum Cmd {
         height: u32,
         url: Url,
         shared: Arc<Mutex<Shared>>,
-        reply: Sender<Result<(), String>>,
     },
     Destroy {
         id: u64,
-        done: Sender<()>,
+    },
+    Reload {
+        id: u64,
     },
     Resize {
         id: u64,
@@ -93,5 +94,9 @@ pub(crate) enum Cmd {
         codepoint: u32,
         special: i32,
         mods: u32,
+    },
+    HiDPIScale {
+        id: u64,
+        scale: f32,
     },
 }

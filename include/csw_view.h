@@ -36,9 +36,13 @@ uint32_t   cs_web_abi_version(void);
 ServoView *cs_web_create(const ServoViewConfig *cfg);
 void       cs_web_destroy(ServoView *v);
 void       cs_web_resize(ServoView *v, uint32_t w, uint32_t h);
+void       cs_web_reload(ServoView *v);
 void       cs_web_load_url(ServoView *v, const char *url);
-/* Returns 1 and fills `out` only when a NEW frame was produced; 0 = nothing new. */
+/* Returns 1 and fills `out` when a NEW frame was produced, 0 = nothing new,
+   -1 = the view failed to start (destroy it). The view starts asynchronously. */
 int        cs_web_acquire(ServoView *v, ServoViewFrame *out);
+/* CSS pixel ratio of the page, 1.0 = default. */
+void       cs_web_hidpi_scale(ServoView *v, float scale);
 
 void cs_web_mouse_move(ServoView *v, float x, float y);
 void cs_web_mouse_button(ServoView *v, int button /*0 L,1 R,2 M*/, int down, float x, float y);
@@ -49,8 +53,6 @@ void cs_web_wheel(ServoView *v, float dx, float dy, float x, float y);
               9 Home, 10 End, 11 PageUp, 12 PageDown, 13 Insert, 14 Delete.
    mods:      bit 0 Shift, bit 1 Ctrl, bit 2 Alt, bit 3 Meta. */
 void cs_web_key(ServoView *v, int down, uint32_t codepoint, int special, uint32_t mods);
-/* Inserts text as key presses (paste, simple IME substitute). */
-void cs_web_text(ServoView *v, const char *utf8);
 
 #ifdef __cplusplus
 }

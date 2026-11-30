@@ -120,23 +120,30 @@ impl Worker {
 
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Create {
-                id,
-                width,
-                height,
-                url,
-                shared,
-                reply,
-            } => {
+            Cmd::Create { id, width, height, url, shared } => {
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     self.create(id, width, height, url, shared)
                 }))
                 .unwrap_or_else(|_| Err("Panic while creating view".to_owned()));
                 let _ = reply.send(result);
             }
-            Cmd::Destroy { id, done } => {
+            Cmd::Destroy { id } => {
                 self.views.remove(&id); // drops webview first, context last
-                let _ = done.send(());
+            }
+            Cmd::Reload { id } => {
+                if let Some(v) = self.views.get(&id) {
+                    v.webview.reload();
+                }
+            }
+            Cmd::HiDPIScale { id, scale } => {
+                if let Some(v) = self.views.get(&id) {
+                    let _ = v.context.make_current();
+                    let mut factor = v.webview.hidpi_scale_factor();
+                    factor.0 = scale; // euclid::Scale is a tuple struct
+                    v.webview.set_hidpi_scale_factor(factor);
+                    v.delegate.frame_ready.set(true);
+                    log::info!("view {id} hidpi scale {scale}");
+                }
             }
             Cmd::Resize { id, width, height } => {
                 if let Some(v) = self.views.get(&id) {
@@ -145,7 +152,6 @@ impl Worker {
                     v.webview.resize(size);
                     v.delegate.frame_ready.set(true);
                     log::info!("view {id} resized to {width}x{height}");
-                    log::info!("scale factor: {:?}",v.webview.hidpi_scale_factor());
                 }
             }
             Cmd::Load { id, url } => {
