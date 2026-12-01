@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 
 import argparse
@@ -11,13 +10,15 @@ BASE_URL = (
     "https://github.com/pwd491/csweb/releases/download/continuous"
 )
 
+TIMEOUT_SECONDS = 60
 
-def download(filename: str, output: Path):
+
+def download(filename: str, output: Path, force: bool = False):
     url = f"{BASE_URL}/{filename}"
 
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    if output.exists() and output.stat().st_size > 0:
+    if not force and output.exists() and output.stat().st_size > 0:
         print(f"CSWeb already exists: {output}")
         return
 
@@ -29,7 +30,7 @@ def download(filename: str, output: Path):
             headers={"User-Agent": "Mozilla/5.0"}
         )
 
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             with open(temporary, "wb") as file:
                 while True:
                     chunk = response.read(1024 * 1024)
@@ -54,11 +55,16 @@ def main():
 
     parser.add_argument("--file", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="download even if the output file already exists",
+    )
 
     args = parser.parse_args()
 
     try:
-        download(args.file, Path(args.output))
+        download(args.file, Path(args.output), args.force)
     except Exception as error:
         print(f"CSWeb download failed: {error}", file=sys.stderr)
         return 1
