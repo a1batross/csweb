@@ -34,7 +34,11 @@ elseif(WIN32)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(CSWEB_BINARY "csweb_amd64.dll")
     else()
-        set(CSWEB_BINARY "csweb.dll")
+    #   set(CSWEB_BINARY "csweb.dll")
+        set(CSWEB_SUPPORTED FALSE)
+        message(WARNING
+            "CSWeb does not support Windows x86"
+        )
     endif()
 
 
