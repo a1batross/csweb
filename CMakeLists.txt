@@ -1,4 +1,5 @@
 set(CSWEB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set(CSWEB_LIBRARY_PATH "" CACHE FILEPATH "Use this locally built csweb library instead of downloading a prebuilt one")
 
 option(CSWEB_FORCE_DOWNLOAD "Re-download csweb binary even if it already exists" OFF)
 
@@ -181,28 +182,35 @@ endif()
 # Download prebuilt binary
 # ---------------------------------------------------------------------------
 
-if(NOT Python_EXECUTABLE)
+if(CSWEB_LIBRARY_PATH)
+    if(NOT EXISTS "${CSWEB_LIBRARY_PATH}")
+        message(FATAL_ERROR "CSWEB_LIBRARY_PATH does not exist: ${CSWEB_LIBRARY_PATH}")
+    endif()
+    configure_file("${CSWEB_LIBRARY_PATH}" "${CSWEB_LIBRARY}" COPYONLY)
+elseif(NOT Python_EXECUTABLE)
     find_package(Python REQUIRED COMPONENTS Interpreter)
 endif()
 
-set(CSWEB_DOWNLOAD_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/scripts/csweb_lib_download.py")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CSWEB_DOWNLOAD_SCRIPT}")
+if(NOT CSWEB_LIBRARY_PATH)
+    set(CSWEB_DOWNLOAD_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/scripts/csweb_lib_download.py")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CSWEB_DOWNLOAD_SCRIPT}")
 
-set(CSWEB_DOWNLOAD_ARGS
-    --file "${CSWEB_BINARY}"
-    --output "${CSWEB_LIBRARY}")
+    set(CSWEB_DOWNLOAD_ARGS
+        --file "${CSWEB_BINARY}"
+        --output "${CSWEB_LIBRARY}")
 
-if(CSWEB_FORCE_DOWNLOAD)
-    list(APPEND CSWEB_DOWNLOAD_ARGS --force)
-endif()
+    if(CSWEB_FORCE_DOWNLOAD)
+        list(APPEND CSWEB_DOWNLOAD_ARGS --force)
+    endif()
+    
+    execute_process(
+        COMMAND "${Python_EXECUTABLE}" "${CSWEB_DOWNLOAD_SCRIPT}" ${CSWEB_DOWNLOAD_ARGS}
+        RESULT_VARIABLE CSWEB_DOWNLOAD_RESULT
+    )
 
-execute_process(
-    COMMAND "${Python_EXECUTABLE}" "${CSWEB_DOWNLOAD_SCRIPT}" ${CSWEB_DOWNLOAD_ARGS}
-    RESULT_VARIABLE CSWEB_DOWNLOAD_RESULT
-)
-
-if(NOT CSWEB_DOWNLOAD_RESULT EQUAL 0)
-    message(FATAL_ERROR "Failed to download ${CSWEB_BINARY}")
+    if(NOT CSWEB_DOWNLOAD_RESULT EQUAL 0)
+        message(FATAL_ERROR "Failed to download ${CSWEB_BINARY}")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
